@@ -56,12 +56,22 @@ class Airfoil {
         this.altitude = altitudeM;
         this.turbulence = turbulencePercent / 100;
 
-        // ISA atmosphere
-        const T = 288.15 - 0.0065 * altitudeM;
-        const P = 101325 * Math.pow(1 - 0.0065 * altitudeM / 288.15, 5.255);
+        // ISA atmosphere — two-layer model
+        // Layer 1: troposphere  0–11 000 m  (lapse rate 6.5 K/km)
+        // Layer 2: tropopause  11 000–20 000 m  (isothermal at 216.65 K)
+        let T, P;
+        const h = Math.min(altitudeM, 20000);
+        if (h <= 11000) {
+            T = 288.15 - 0.0065 * h;
+            P = 101325 * Math.pow(T / 288.15, 5.2561);
+        } else {
+            T = 216.65;                                          // constant in stratosphere
+            const P11 = 101325 * Math.pow(216.65 / 288.15, 5.2561);
+            P = P11 * Math.exp(-0.00015769 * (h - 11000));      // barometric formula
+        }
         this.rho = P / (287.05 * T);
-        this.mu_visc = 1.458e-6 * Math.pow(T, 1.5) / (T + 110.4);
-        this.speedOfSound = 340.29 * Math.sqrt(T / 288.15);
+        this.mu_visc = 1.458e-6 * Math.pow(T, 1.5) / (T + 110.4);  // Sutherland
+        this.speedOfSound = Math.sqrt(1.4 * 287.05 * T);            // exact, not ratio approx
         this.mach = windSpeed / this.speedOfSound;
 
         // Ground effect
