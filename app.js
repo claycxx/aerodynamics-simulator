@@ -698,22 +698,40 @@ class Renderer {
                 // Perceptually-uniform gamma: √ compression boosts visibility of weak vorticity
                 const t = Math.pow(Math.min(1, absCurl / 5.0), 0.45);
 
+                // Plasma-inspired diverging colormap.
+                // Positive (CCW / suction side): black → violet → hot magenta → bright yellow
+                // Negative (CW / pressure side): black → deep indigo → electric cyan → white-cyan
                 let r, g, b;
                 if (curl >= 0) {
-                    // Counter-clockwise (lift-generating): black → deep crimson → vivid orange-red
-                    r = Math.round(255 * Math.min(1, t * 1.4));
-                    g = Math.round(120 * Math.max(0, t - 0.55));
-                    b = Math.round(30  * Math.max(0, t - 0.80));
+                    // 3-stop: black(0) → magenta(0.5) → yellow(1)
+                    if (t < 0.5) {
+                        const f = t * 2;
+                        r = Math.round(180 * f);
+                        g = Math.round(0);
+                        b = Math.round(220 * f);
+                    } else {
+                        const f = (t - 0.5) * 2;
+                        r = Math.round(180 + 75 * f);
+                        g = Math.round(80 + 175 * f);
+                        b = Math.round(220 * (1 - f));
+                    }
                 } else {
-                    // Clockwise (pressure-side boundary layer): black → deep blue → electric cyan
-                    r = Math.round(30  * Math.max(0, t - 0.80));
-                    g = Math.round(100 * Math.max(0, t - 0.55));
-                    b = Math.round(255 * Math.min(1, t * 1.4));
+                    // 3-stop: black(0) → electric blue(0.5) → bright cyan(1)
+                    if (t < 0.5) {
+                        const f = t * 2;
+                        r = Math.round(0);
+                        g = Math.round(40 * f);
+                        b = Math.round(255 * f);
+                    } else {
+                        const f = (t - 0.5) * 2;
+                        r = Math.round(0);
+                        g = Math.round(40 + 215 * f);
+                        b = Math.round(255);
+                    }
                 }
 
-                // Alpha: fully transparent at zero curl (clean black background),
-                // fully opaque at saturation — creates natural bloom without extra passes.
-                const a = Math.round(255 * Math.pow(t, 0.55));
+                // Alpha: black at zero curl → opaque at full curl (natural bloom targets)
+                const a = Math.round(255 * Math.pow(t, 0.45));
 
                 pd[pdIdx]   = r;
                 pd[pdIdx+1] = g;
@@ -724,9 +742,20 @@ class Renderer {
 
         this.pCtx.putImageData(this.pData, 0, 0);
         this.ctx.save();
-        this.ctx.globalCompositeOperation = 'source-over';
         this.ctx.imageSmoothingEnabled = true;
         this.ctx.imageSmoothingQuality = 'high';
+
+        // Bloom pass — draw blurred vorticity on top with screen blending
+        // This creates a natural glow around high-curl regions without extra render targets
+        this.ctx.globalCompositeOperation = 'screen';
+        this.ctx.filter = 'blur(10px)';
+        this.ctx.drawImage(this.pCanvas, 0, 0, this.w, this.h);
+        this.ctx.filter = 'blur(3px)';
+        this.ctx.drawImage(this.pCanvas, 0, 0, this.w, this.h);
+
+        // Sharp crisp layer on top
+        this.ctx.globalCompositeOperation = 'source-over';
+        this.ctx.filter = 'none';
         this.ctx.drawImage(this.pCanvas, 0, 0, this.w, this.h);
         this.ctx.restore();
     }
@@ -1066,27 +1095,36 @@ class Renderer {
         ctx.restore();
     }
 
-    // IMPROVED STREAMLINES
-    // - Left-exit bug fixed (x < bounds.xMin check added)
-    // - Downstream dividing streamline: correct zeta start includes center offset
     drawStreamlines(airfoil, bounds, time) {
         const ctx = this.ctx;
-        // Hyper-fine step size for perfectly smooth curves (removes all polygons)
-        const step = 0.01; 
+        const step = 0.01;
 
-        // Seed points: sinusoidal distribution concentrates lines near chord height
+        // Seed from the INFLOW edge so streamlines travel with the flow at any AoA.
+        const vWX = Math.cos(airfoil.windAlpha);
+        const vWY = Math.sin(airfoil.windAlpha);
+        const W = bounds.xMax - bounds.xMin;
+        const H = bounds.yMax - bounds.yMin;
         const startPoints = [];
         const lines = 35;
-        for (let i = 0; i < lines; i++) {
-            const t = i / (lines - 1);
-            const curvedT = 0.5 + 0.5 * Math.sin((t - 0.5) * Math.PI);
-            startPoints.push({ x: bounds.xMin, y: bounds.yMin + (bounds.yMax - bounds.yMin) * curvedT });
-        }
-        // Extra seeds from top or bottom edge depending on AoA direction
-        if (airfoil.windAlpha > 0.15) {
-            for (let i = 1; i <= 20; i++) startPoints.push({ x: bounds.xMin + (bounds.xMax - bounds.xMin) * (i / 21), y: bounds.yMin });
-        } else if (airfoil.windAlpha < -0.15) {
-            for (let i = 1; i <= 20; i++) startPoints.push({ x: bounds.xMin + (bounds.xMax - bounds.xMin) * (i / 21), y: bounds.yMax });
+
+        if (Math.abs(vWX) >= Math.abs(vWY)) {
+            const seedX = vWX >= 0 ? bounds.xMin : bounds.xMax;
+            for (let i = 0; i < lines; i++) {
+                const t = i / (lines - 1);
+                const cy = 0.5 + 0.5 * Math.sin((t - 0.5) * Math.PI);
+                startPoints.push({ x: seedX, y: bounds.yMin + H * cy });
+            }
+            const edgeY = vWY >= 0 ? bounds.yMin : bounds.yMax;
+            for (let i = 1; i <= 18; i++) startPoints.push({ x: bounds.xMin + W * (i / 19), y: edgeY });
+        } else {
+            const seedY = vWY >= 0 ? bounds.yMin : bounds.yMax;
+            for (let i = 0; i < lines; i++) {
+                const t = i / (lines - 1);
+                const cx = 0.5 + 0.5 * Math.sin((t - 0.5) * Math.PI);
+                startPoints.push({ x: bounds.xMin + W * cx, y: seedY });
+            }
+            const edgeX = vWX >= 0 ? bounds.xMin : bounds.xMax;
+            for (let i = 1; i <= 18; i++) startPoints.push({ x: edgeX, y: bounds.yMin + H * (i / 19) });
         }
 
         for (let i = 0; i < startPoints.length; i++) {
@@ -1173,13 +1211,18 @@ class Renderer {
             }
         }
 
-        // Dividing streamlines from stagnation point
+        // Dividing streamlines from stagnation point.
+        // Skipped when stagnation is at the Joukowski trailing-edge singularity
+        // (theta_stag near 0/2π), which happens at AoA ≈ ±180° and would produce NaN.
         const sp = airfoil.stagnationPointLocal;
-        if (sp) {
+        const theta_stag = Math.PI + airfoil.alpha + airfoil.beta;
+        const thetaMod = ((theta_stag % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        const nearSingularity = thetaMod < 0.25 || thetaMod > (2 * Math.PI - 0.25);
+
+        if (sp && !nearSingularity) {
             const cosP = Math.cos(airfoil.pitch);
             const sinP = Math.sin(airfoil.pitch);
 
-            const theta_stag = Math.PI + airfoil.alpha + airfoil.beta;
             let zeta = C.add(airfoil.center, C.polar(airfoil.R + 0.005, theta_stag));
 
             // Upstream branch
@@ -1200,7 +1243,8 @@ class Renderer {
                 const dwdzeta = C.add(C.sub(term1, term2), term3);
                 const vx = dwdzeta.re;
                 const vy = -dwdzeta.im;
-                const speed = Math.hypot(vx, vy) || 0.001;
+                const speed = Math.hypot(vx, vy);
+                if (!isFinite(speed) || speed < 1e-9) break; // NaN guard at singular pts
                 zeta.re -= (vx / speed) * stepSize;
                 zeta.im -= (vy / speed) * stepSize;
                 let dist = C.abs(C.sub(zeta, airfoil.center));
@@ -1213,7 +1257,7 @@ class Renderer {
                 gy = z.re * sinP + z.im * cosP + airfoil.yOffset;
                 pt = this.toCanvas(gx, gy);
                 pointsUp.push({ cx: pt.x, cy: pt.y });
-                if (gx < bounds.xMin) break;
+                if (gx < bounds.xMin || gx > bounds.xMax) break;
             }
 
             // Downstream branch
@@ -1234,7 +1278,8 @@ class Renderer {
                 const dwdzeta = C.add(C.sub(term1, term2), term3);
                 const vx = dwdzeta.re;
                 const vy = -dwdzeta.im;
-                const speed = Math.hypot(vx, vy) || 0.001;
+                const speed = Math.hypot(vx, vy);
+                if (!isFinite(speed) || speed < 1e-9) break; // NaN guard
                 zeta.re += (vx / speed) * stepSize;
                 zeta.im += (vy / speed) * stepSize;
                 let dist = C.abs(C.sub(zeta, airfoil.center));
@@ -1690,6 +1735,10 @@ class AeroApp {
     }
 
     _animate() {
+        // requestAnimationFrame is queued FIRST so the loop never dies,
+        // even if a rendering error is thrown below.
+        requestAnimationFrame(() => this._animate());
+
         const now = performance.now();
         this.frameCount++;
         if (now - this.lastFPSTime > 1000) {
@@ -1697,50 +1746,53 @@ class AeroApp {
             this.frameCount = 0;
             this.lastFPSTime = now;
         }
-        
-        const dt = 0.028;
-        this.simTime += dt;
-        
-        // Handle Sweep AoA sweep animation
-        if (this.sweeping) {
-            const aoaSld = document.getElementById('aoa');
-            let val = parseFloat(aoaSld.value);
-            val += this.sweepDir * 0.5;
-            if (val >= 180) { val = 180; this.sweepDir = -1; }
-            else if (val <= -180) { val = -180; this.sweepDir = 1; }
-            aoaSld.value = val;
-            document.getElementById('aoaVal').textContent = val.toFixed(1) + '°';
-            this._updateParams();
+
+        try {
+            const dt = 0.028;
+            this.simTime += dt;
+
+            // Sweep AoA animation
+            if (this.sweeping) {
+                const aoaSld = document.getElementById('aoa');
+                let val = parseFloat(aoaSld.value);
+                val += this.sweepDir * 0.5;
+                if (val >= 180) { val = 180; this.sweepDir = -1; }
+                else if (val <= -180) { val = -180; this.sweepDir = 1; }
+                aoaSld.value = val;
+                document.getElementById('aoaVal').textContent = val.toFixed(1) + '°';
+                this._updateParams();
+            }
+
+            const cpData = this.airfoil.getSurfacePressure();
+
+            if (this.vizMode === 'particles') {
+                this.particles.update(this.airfoil, dt, this.simTime);
+            }
+
+            this.renderer.clear();
+            if (this.showGrid) this.renderer.drawGrid();
+
+            if (this.vizMode === 'particles') {
+                this.renderer.drawParticles(this.particles);
+            } else if (this.vizMode === 'pressure') {
+                this.renderer.drawPressureFieldSmooth(this.airfoil, 0);
+            } else if (this.vizMode === 'streamlines') {
+                this.renderer.drawStreamlines(this.airfoil, this.bounds, 0);
+            } else if (this.vizMode === 'vorticity') {
+                this.renderer.drawVorticityFieldSmooth(this.airfoil, this.simTime);
+            }
+
+            this.renderer.drawAirfoil(this.airfoil, this.showPressure, cpData, this.simTime);
+            if (this.showVectors) this.renderer.drawForceVectors(this.airfoil);
+            this.renderer.drawInfoOverlay(this.airfoil);
+            this.renderer.drawWindIndicator(this.airfoil);
+
+            this._drawCharts(cpData);
+            if (this.probePoint) this._updateProbeTooltip();
+        } catch (e) {
+            // Silently swallow per-frame errors so the loop keeps running.
+            // Uncomment below to debug: console.error('AeroSim frame error:', e);
         }
-
-        const cpData = this.airfoil.getSurfacePressure();
-
-        if (this.vizMode === 'particles') {
-            this.particles.update(this.airfoil, dt, this.simTime);
-        }
-
-        this.renderer.clear();
-        if (this.showGrid) this.renderer.drawGrid();
-
-        if (this.vizMode === 'particles') {
-            this.renderer.drawParticles(this.particles);
-        } else if (this.vizMode === 'pressure') {
-            this.renderer.drawPressureFieldSmooth(this.airfoil, 0);
-        } else if (this.vizMode === 'streamlines') {
-            this.renderer.drawStreamlines(this.airfoil, this.bounds, 0);
-        } else if (this.vizMode === 'vorticity') {
-            this.renderer.drawVorticityFieldSmooth(this.airfoil, this.simTime);
-        }
-
-        this.renderer.drawAirfoil(this.airfoil, this.showPressure, cpData, this.simTime);
-        if (this.showVectors) this.renderer.drawForceVectors(this.airfoil);
-        this.renderer.drawInfoOverlay(this.airfoil);
-        this.renderer.drawWindIndicator(this.airfoil);
-        
-        this._drawCharts(cpData);
-        if (this.probePoint) this._updateProbeTooltip();
-
-        requestAnimationFrame(() => this._animate());
     }
 
     start() {
