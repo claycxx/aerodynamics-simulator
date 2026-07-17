@@ -653,7 +653,7 @@ class Renderer {
 
         this.pCtx.putImageData(this.pData, 0, 0);
         this.ctx.save();
-        this.ctx.globalCompositeOperation = 'screen';
+        this.ctx.globalCompositeOperation = 'source-over';
         this.ctx.imageSmoothingEnabled = true;
         this.ctx.imageSmoothingQuality = 'high';
         this.ctx.drawImage(this.pCanvas, 0, 0, this.w, this.h);
@@ -755,8 +755,8 @@ class Renderer {
             for (const sp of airfoil.shockPointsLocal) {
                 const cpL = Math.cos(airfoil.pitch);
                 const spL = Math.sin(airfoil.pitch);
-                const gx = sp.x * cpL + sp.y * spL + airfoil.xOffset;
-                const gy = -sp.x * spL + sp.y * cpL + airfoil.yOffset;
+                const gx = sp.x * cpL - sp.y * spL + airfoil.xOffset;
+                const gy = sp.x * spL + sp.y * cpL + airfoil.yOffset;
                 const pt = this.toCanvas(gx, gy);
                 const shockAngle = Math.PI/2 - Math.asin(1/Math.max(1.1, airfoil.mach));
                 const sign = sp.isUpper ? 1 : -1;
@@ -1093,9 +1093,9 @@ class Renderer {
             for (let j = 0; j < 2500; j++) {
                 const zetaMC = C.sub(zeta, airfoil.center);
                 const zetaMC2 = C.mul(zetaMC, zetaMC);
-                const term1 = C.polar(1, -this.alpha);
-                const term2 = C.div(C.polar(this.R * this.R, this.alpha), zetaMC2);
-                const term3 = C.div({ re: 0, im: this.Gamma / (2 * Math.PI) }, zetaMC);
+                const term1 = C.polar(1, -airfoil.alpha);
+                const term2 = C.div(C.polar(airfoil.R * airfoil.R, airfoil.alpha), zetaMC2);
+                const term3 = C.div({ re: 0, im: airfoil.Gamma / (2 * Math.PI) }, zetaMC);
                 const dwdzeta = C.add(C.sub(term1, term2), term3);
                 const vx = dwdzeta.re;
                 const vy = -dwdzeta.im;
@@ -1127,9 +1127,9 @@ class Renderer {
             for (let j = 0; j < 2500; j++) {
                 const zetaMC = C.sub(zeta, airfoil.center);
                 const zetaMC2 = C.mul(zetaMC, zetaMC);
-                const term1 = C.polar(1, -this.alpha);
-                const term2 = C.div(C.polar(this.R * this.R, this.alpha), zetaMC2);
-                const term3 = C.div({ re: 0, im: this.Gamma / (2 * Math.PI) }, zetaMC);
+                const term1 = C.polar(1, -airfoil.alpha);
+                const term2 = C.div(C.polar(airfoil.R * airfoil.R, airfoil.alpha), zetaMC2);
+                const term3 = C.div({ re: 0, im: airfoil.Gamma / (2 * Math.PI) }, zetaMC);
                 const dwdzeta = C.add(C.sub(term1, term2), term3);
                 const vx = dwdzeta.re;
                 const vy = -dwdzeta.im;
