@@ -703,8 +703,8 @@ class Renderer {
         const leGy = airfoil.leadingEdge.x * sinP + airfoil.leadingEdge.y * cosP + airfoil.yOffset;
         const le = this.toCanvas(leGx, leGy);
         const gf = ctx.createLinearGradient(le.x, le.y - 35, le.x, le.y + 35);
-        gf.addColorStop(0, `rgba(${upperColor[0]},${upperColor[1]},${upperColor[2]},0.85)`);
-        gf.addColorStop(1, `rgba(${lowerColor[0]},${lowerColor[1]},${lowerColor[2]},0.85)`);
+        gf.addColorStop(0, `rgba(${upperColor[0]},${upperColor[1]},${upperColor[2]},1.0)`);
+        gf.addColorStop(1, `rgba(${lowerColor[0]},${lowerColor[1]},${lowerColor[2]},1.0)`);
 
         ctx.fillStyle = gf;
         ctx.fill();
