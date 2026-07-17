@@ -60,14 +60,14 @@ class Airfoil {
         // Layer 1: troposphere  0–11 000 m  (lapse rate 6.5 K/km)
         // Layer 2: tropopause  11 000–20 000 m  (isothermal at 216.65 K)
         let T, P;
-        const h = Math.min(altitudeM, 20000);
-        if (h <= 11000) {
-            T = 288.15 - 0.0065 * h;
+        const altM = Math.min(altitudeM, 20000);
+        if (altM <= 11000) {
+            T = 288.15 - 0.0065 * altM;
             P = 101325 * Math.pow(T / 288.15, 5.2561);
         } else {
-            T = 216.65;                                          // constant in stratosphere
+            T = 216.65;
             const P11 = 101325 * Math.pow(216.65 / 288.15, 5.2561);
-            P = P11 * Math.exp(-0.00015769 * (h - 11000));      // barometric formula
+            P = P11 * Math.exp(-0.00015769 * (altM - 11000));
         }
         this.rho = P / (287.05 * T);
         this.mu_visc = 1.458e-6 * Math.pow(T, 1.5) / (T + 110.4);  // Sutherland
@@ -170,20 +170,29 @@ class Airfoil {
         let lvx = vel.re;
         let lvy = -vel.im;
 
-        // Prandtl-Glauert compressibility (perturbation correction)
-        if (this.mach > 0.3 && this.mach < 0.95) {
-            const pgBeta = Math.sqrt(1 - this.mach * this.mach);
+        // Prandtl-Glauert compressibility (perturbation correction).
+        // Clamped to M=0.9 to avoid PG singularity; effect fades out above 0.9.
+        if (this.mach > 0.3) {
+            const mEff = Math.min(this.mach, 0.9);
+            const pgBeta = Math.sqrt(1 - mEff * mEff);
+            // Blend out correction above M=0.9 to avoid abrupt revert
+            const blend = this.mach < 0.9 ? 1 : Math.max(0, 1 - (this.mach - 0.9) * 10);
             const vinf_x = Math.cos(this.alpha);
             const vinf_y = Math.sin(this.alpha);
-            lvx = vinf_x + (lvx - vinf_x) / pgBeta;
-            lvy = vinf_y + (lvy - vinf_y) / pgBeta;
+            lvx = vinf_x + (lvx - vinf_x) * (1 - blend + blend / pgBeta);
+            lvy = vinf_y + (lvy - vinf_y) * (1 - blend + blend / pgBeta);
         }
 
-        // Downwash model downstream of trailing edge (Smoothly blended to prevent kinks)
-        const dwBlend = 0.5 + 0.5 * Math.tanh((x - this.trailingEdge.x) * 10);
-        const AR = 6 / (1 + this.thicknessPercent / 100);
-        const downwash = (2 * this.Cl) / (Math.PI * AR);
-        lvy -= downwash * 0.5 * Math.exp(-Math.max(0, x - this.trailingEdge.x) * 0.2) * dwBlend;
+        // Downwash: trailing-vortex induced velocity for finite wing.
+        // Only applied beyond one chord downstream to avoid double-counting
+        // the bound-vortex effect already captured by the Joukowski potential flow.
+        const farWakeX = this.trailingEdge.x + this.chord;
+        if (x > farWakeX) {
+            const AR = 6 / (1 + this.thicknessPercent / 100);
+            const downwash = (2 * this.Cl) / (Math.PI * AR);
+            const dwBlend = 1 - Math.exp(-(x - farWakeX) * 1.5);
+            lvy -= downwash * 0.4 * Math.exp(-(x - this.trailingEdge.x) * 0.15) * dwBlend;
+        }
 
         // Turbulence injection (skipped for clean field visualisations)
         if (!pure && this.turbulence > 0) {
@@ -248,10 +257,13 @@ class Airfoil {
         const alphaAbs = Math.abs(alpha);
         const stallBlend = 0.5 + 0.5 * Math.tanh((alphaAbs - stallAngle) * 8);
 
-        // Prandtl-Glauert
+        // Prandtl-Glauert — clamped to M=0.9, blended out above to avoid singularity
         let pg = 1;
-        if (this.mach > 0.3 && this.mach < 0.95) {
-            pg = 1 / Math.sqrt(1 - this.mach * this.mach);
+        if (this.mach > 0.3) {
+            const mEff = Math.min(this.mach, 0.9);
+            const pgRaw = 1 / Math.sqrt(1 - mEff * mEff);
+            const blend = this.mach < 0.9 ? 1 : Math.max(0, 1 - (this.mach - 0.9) * 10);
+            pg = 1 + (pgRaw - 1) * blend;
         }
 
         const baseCl = (Cl_potential * (1 - stallBlend) + Cl_flat * stallBlend) * pg;
@@ -279,8 +291,9 @@ class Airfoil {
             this.Cd += 0.05 * Math.pow((this.mach - 0.8) * 5, 2);
         }
 
+        // Thin-airfoil theory: Cm_c/4 = -π/4 * (camber/chord)
         const effectiveCamber = this.camberPercent + 0.15 * this.flapDeg;
-        this.Cm = -Math.PI / 2 * (effectiveCamber / 100) * Math.cos(this.alpha) - 0.005 * this.flapDeg;
+        this.Cm = -Math.PI / 4 * (effectiveCamber / 100) * Math.cos(this.alpha) - 0.005 * this.flapDeg;
         this.LD = this.Cd > 0.001 ? Math.abs(this.Cl) / this.Cd : 0;
 
         // Realistic stall circulation: Scale Gamma by the stalled lift coefficient ratio
@@ -574,10 +587,14 @@ class Renderer {
                 const vel = airfoil.getVelocity(phys.x, phys.y, time, true);
                 const idx = (py * w + px) * 4;
 
+                if (vel.inside) {
+                    // Airfoil interior — solid dark grey
+                    pd[idx] = 18; pd[idx+1] = 22; pd[idx+2] = 30; pd[idx+3] = 255;
+                    continue;
+                }
+
                 const Cp = Math.max(-4, Math.min(1, 1 - vel.speed * vel.speed));
                 const rgb = this._cpToRGB(Cp);
-
-                // Draw a perfectly smooth continuous pressure gradient (no blocky contour lines)
                 pd[idx]   = rgb[0];
                 pd[idx+1] = rgb[1];
                 pd[idx+2] = rgb[2];
@@ -620,7 +637,7 @@ class Renderer {
         for (let py = 0; py < h; py++) {
             for (let px = 0; px < w; px++) {
                 const phys = this.toPhysical(px * pScale, py * pScale);
-                const vel = airfoil.getVelocity(phys.x, phys.y, time);
+                const vel = airfoil.getVelocity(phys.x, phys.y, 0, true);
                 const idx = py * w + px;
                 inside[idx] = vel.inside ? 1 : 0;
                 vx[idx] = vel.vx;
@@ -943,8 +960,8 @@ class Renderer {
         const sp = airfoil.stagnationPointLocal;
         const cosP = Math.cos(airfoil.pitch);
         const sinP = Math.sin(airfoil.pitch);
-        const gx = sp.x * cosP + sp.y * sinP + airfoil.xOffset;
-        const gy = -sp.x * sinP + sp.y * cosP + airfoil.yOffset;
+        const gx = sp.x * cosP - sp.y * sinP + airfoil.xOffset;
+        const gy = sp.x * sinP + sp.y * cosP + airfoil.yOffset;
         const pt = this.toCanvas(gx, gy);
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
