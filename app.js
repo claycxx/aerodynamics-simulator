@@ -124,7 +124,7 @@ class Airfoil {
         };
     }
 
-    getVelocity(gx, gy, time = 0) {
+    getVelocity(gx, gy, time = 0, pure = false) {
         const local = this._globalToLocal(gx, gy);
         const x = local.x;
         const y = local.y;
@@ -175,16 +175,16 @@ class Airfoil {
         const downwash = (2 * this.Cl) / (Math.PI * AR);
         lvy -= downwash * 0.5 * Math.exp(-Math.max(0, x - this.trailingEdge.x) * 0.2) * dwBlend;
 
-        // Turbulence injection
-        if (this.turbulence > 0) {
+        // Turbulence injection (skipped for clean field visualisations)
+        if (!pure && this.turbulence > 0) {
             const noiseX = (Math.sin(x * 15 + time * 40) * Math.cos(y * 10 - time * 30)) * this.turbulence * 0.4;
             const noiseY = (Math.cos(x * 12 - time * 35) * Math.sin(y * 13 + time * 45)) * this.turbulence * 0.4;
             lvx += noiseX;
             lvy += noiseY;
         }
 
-        // Stall wake vortex shedding (Smoothly blended boundaries to prevent streamline zig-zags)
-        if (this.stalled) {
+        // Stall wake vortex shedding (skipped for clean field visualisations)
+        if (!pure && this.stalled) {
             const cosA = Math.cos(this.alpha);
             const sinA = Math.sin(this.alpha);
             const xWind = x * cosA + y * sinA;
@@ -561,7 +561,7 @@ class Renderer {
         for (let py = 0; py < h; py++) {
             for (let px = 0; px < w; px++) {
                 const phys = this.toPhysical(px * pScale, py * pScale);
-                const vel = airfoil.getVelocity(phys.x, phys.y, time);
+                const vel = airfoil.getVelocity(phys.x, phys.y, time, true);
                 const idx = (py * w + px) * 4;
 
                 const Cp = Math.max(-4, Math.min(1, 1 - vel.speed * vel.speed));
@@ -1031,15 +1031,16 @@ class Renderer {
             let y = startPoints[i].y;
 
             const points = [];
-            const speeds = [];
+            const cpVals = [];
 
             for (let j = 0; j < 1200; j++) {
-                const vel = airfoil.getVelocity(x, y, time);
+                const vel = airfoil.getVelocity(x, y, time, true);
                 if (vel.inside) break;
 
                 const pt = this.toCanvas(x, y);
                 points.push({ cx: pt.x, cy: pt.y });
-                speeds.push(vel.speed);
+                // Cp = 1 - V² (normalised, freestream V=1)
+                cpVals.push(Math.max(-4, Math.min(1, 1 - vel.speed * vel.speed)));
 
                 const speed = Math.max(0.001, vel.speed);
                 const nx = vel.vx / speed;
@@ -1047,7 +1048,7 @@ class Renderer {
 
                 const hx = x + nx * step * 0.5;
                 const hy = y + ny * step * 0.5;
-                const hvel = airfoil.getVelocity(hx, hy, time);
+                const hvel = airfoil.getVelocity(hx, hy, time, true);
                 if (hvel.inside) break;
 
                 const hspeed = Math.max(0.001, hvel.speed);
@@ -1060,41 +1061,29 @@ class Renderer {
                 if (x > bounds.xMax || x < bounds.xMin || y > bounds.yMax || y < bounds.yMin) {
                     const finalPt = this.toCanvas(x, y);
                     points.push({ cx: finalPt.x, cy: finalPt.y });
-                    speeds.push(speed);
+                    cpVals.push(cpVals[cpVals.length - 1] ?? 0);
                     break;
                 }
             }
 
             if (points.length < 2) continue;
 
-            // Compute speed range for this line for colour mapping
-            let maxSp = 0.001;
-            for (const s of speeds) if (s > maxSp) maxSp = s;
-
-            // Draw glow pass (wider, dimmer)
-            ctx.lineWidth = 2.2;
-            ctx.shadowBlur = 0;
+            // Glow pass (wider, semi-transparent)
+            ctx.lineWidth = 2.4;
             for (let k = 0; k < points.length - 1; k++) {
-                const t = Math.min(1, speeds[k] / Math.max(maxSp, 1.5));
-                // Colour: slow=deep-blue, mid=cyan, fast=white
-                const r = Math.round(t * t * 180);
-                const g = Math.round(180 + t * 75);
-                const b = 255;
-                ctx.strokeStyle = `rgba(${r},${g},${b},0.18)`;
+                const rgb = this._cpToRGB(cpVals[k]);
+                ctx.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.2)`;
                 ctx.beginPath();
                 ctx.moveTo(points[k].cx, points[k].cy);
                 ctx.lineTo(points[k + 1].cx, points[k + 1].cy);
                 ctx.stroke();
             }
 
-            // Draw sharp core line (thinner, solid segments coloured by speed)
-            ctx.lineWidth = 1.0;
+            // Core line (thin, fully opaque, Cp-coloured)
+            ctx.lineWidth = 1.1;
             for (let k = 0; k < points.length - 1; k++) {
-                const t = Math.min(1, speeds[k] / Math.max(maxSp, 1.5));
-                const r = Math.round(t * t * 180);
-                const g = Math.round(180 + t * 75);
-                const b = 255;
-                ctx.strokeStyle = `rgba(${r},${g},${b},0.9)`;
+                const rgb = this._cpToRGB(cpVals[k]);
+                ctx.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.95)`;
                 ctx.beginPath();
                 ctx.moveTo(points[k].cx, points[k].cy);
                 ctx.lineTo(points[k + 1].cx, points[k + 1].cy);
