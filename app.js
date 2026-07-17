@@ -519,23 +519,31 @@ class Renderer {
         ctx.stroke();
     }
 
-    // PRESSURE colormap: blue (low) → cyan → green → yellow → red (high)
-    // Input Cp range: [-4, 1]; returns [r,g,b]
+    // PRESSURE colormap: deep-blue → blue → cyan → green → yellow → red → dark-red
+    // Classic CFD "jet" style. Input Cp range: [-4, 1]; returns [r,g,b]
     _cpToRGB(Cp) {
         const t = (Math.max(-4, Math.min(1, Cp)) + 4) / 5; // 0=low pressure, 1=high pressure
         let r, g, b;
-        if (t < 0.25) {
-            const f = t / 0.25;
-            r = 0; g = Math.round(f * 120); b = 255;
-        } else if (t < 0.5) {
-            const f = (t - 0.25) / 0.25;
-            r = 0; g = Math.round(120 + f * 135); b = Math.round(255 * (1 - f));
-        } else if (t < 0.75) {
-            const f = (t - 0.5) / 0.25;
-            r = Math.round(f * 255); g = 255; b = 0;
-        } else {
-            const f = (t - 0.75) / 0.25;
+        if (t < 0.125) {
+            // deep navy → blue
+            const f = t / 0.125;
+            r = 0; g = 0; b = Math.round(128 + f * 127);
+        } else if (t < 0.375) {
+            // blue → cyan
+            const f = (t - 0.125) / 0.25;
+            r = 0; g = Math.round(f * 255); b = 255;
+        } else if (t < 0.625) {
+            // cyan → yellow
+            const f = (t - 0.375) / 0.25;
+            r = Math.round(f * 255); g = 255; b = Math.round(255 * (1 - f));
+        } else if (t < 0.875) {
+            // yellow → red
+            const f = (t - 0.625) / 0.25;
             r = 255; g = Math.round(255 * (1 - f)); b = 0;
+        } else {
+            // red → dark-red
+            const f = (t - 0.875) / 0.125;
+            r = Math.round(255 * (1 - f * 0.45)); g = 0; b = 0;
         }
         return [r, g, b];
     }
@@ -563,7 +571,7 @@ class Renderer {
                 pd[idx]   = rgb[0];
                 pd[idx+1] = rgb[1];
                 pd[idx+2] = rgb[2];
-                pd[idx+3] = 220;
+                pd[idx+3] = 255;
             }
         }
 
@@ -1018,14 +1026,12 @@ class Renderer {
             for (let i = 1; i <= 20; i++) startPoints.push({ x: bounds.xMin + (bounds.xMax - bounds.xMin) * (i / 21), y: bounds.yMax });
         }
 
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = 'rgba(0, 229, 255, 0.7)';
-
         for (let i = 0; i < startPoints.length; i++) {
             let x = startPoints[i].x;
             let y = startPoints[i].y;
 
             const points = [];
+            const speeds = [];
 
             for (let j = 0; j < 1200; j++) {
                 const vel = airfoil.getVelocity(x, y, time);
@@ -1033,6 +1039,7 @@ class Renderer {
 
                 const pt = this.toCanvas(x, y);
                 points.push({ cx: pt.x, cy: pt.y });
+                speeds.push(vel.speed);
 
                 const speed = Math.max(0.001, vel.speed);
                 const nx = vel.vx / speed;
@@ -1050,26 +1057,49 @@ class Renderer {
                 x += hnx * step;
                 y += hny * step;
 
-                // FIX: check all four bounds including left exit
                 if (x > bounds.xMax || x < bounds.xMin || y > bounds.yMax || y < bounds.yMin) {
                     const finalPt = this.toCanvas(x, y);
                     points.push({ cx: finalPt.x, cy: finalPt.y });
+                    speeds.push(speed);
                     break;
                 }
             }
 
             if (points.length < 2) continue;
 
-            // Perfectly smooth continuous bezier curve (Standard aerodynamic streamline style)
-            ctx.beginPath();
-            ctx.moveTo(points[0].cx, points[0].cy);
-            for (let k = 1; k < points.length - 1; k++) {
-                const xc = (points[k].cx + points[k + 1].cx) / 2;
-                const yc = (points[k].cy + points[k + 1].cy) / 2;
-                ctx.quadraticCurveTo(points[k].cx, points[k].cy, xc, yc);
+            // Compute speed range for this line for colour mapping
+            let maxSp = 0.001;
+            for (const s of speeds) if (s > maxSp) maxSp = s;
+
+            // Draw glow pass (wider, dimmer)
+            ctx.lineWidth = 2.2;
+            ctx.shadowBlur = 0;
+            for (let k = 0; k < points.length - 1; k++) {
+                const t = Math.min(1, speeds[k] / Math.max(maxSp, 1.5));
+                // Colour: slow=deep-blue, mid=cyan, fast=white
+                const r = Math.round(t * t * 180);
+                const g = Math.round(180 + t * 75);
+                const b = 255;
+                ctx.strokeStyle = `rgba(${r},${g},${b},0.18)`;
+                ctx.beginPath();
+                ctx.moveTo(points[k].cx, points[k].cy);
+                ctx.lineTo(points[k + 1].cx, points[k + 1].cy);
+                ctx.stroke();
             }
-            ctx.lineTo(points[points.length - 1].cx, points[points.length - 1].cy);
-            ctx.stroke();
+
+            // Draw sharp core line (thinner, solid segments coloured by speed)
+            ctx.lineWidth = 1.0;
+            for (let k = 0; k < points.length - 1; k++) {
+                const t = Math.min(1, speeds[k] / Math.max(maxSp, 1.5));
+                const r = Math.round(t * t * 180);
+                const g = Math.round(180 + t * 75);
+                const b = 255;
+                ctx.strokeStyle = `rgba(${r},${g},${b},0.9)`;
+                ctx.beginPath();
+                ctx.moveTo(points[k].cx, points[k].cy);
+                ctx.lineTo(points[k + 1].cx, points[k + 1].cy);
+                ctx.stroke();
+            }
         }
 
         // Dividing streamlines from stagnation point
@@ -1624,9 +1654,9 @@ class AeroApp {
         if (this.vizMode === 'particles') {
             this.renderer.drawParticles(this.particles);
         } else if (this.vizMode === 'pressure') {
-            this.renderer.drawPressureFieldSmooth(this.airfoil, this.simTime);
+            this.renderer.drawPressureFieldSmooth(this.airfoil, 0);
         } else if (this.vizMode === 'streamlines') {
-            this.renderer.drawStreamlines(this.airfoil, this.bounds, this.simTime);
+            this.renderer.drawStreamlines(this.airfoil, this.bounds, 0);
         } else if (this.vizMode === 'vorticity') {
             this.renderer.drawVorticityFieldSmooth(this.airfoil, this.simTime);
         }
