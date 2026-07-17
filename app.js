@@ -122,6 +122,26 @@ class Airfoil {
         };
     }
 
+    // Point-in-polygon test on the precomputed Joukowski surface (local coords).
+    // Used as a robust fallback alongside the Joukowski inverse-mapping check.
+    _isInsidePolygon(lx, ly) {
+        const pts = this.surface;
+        if (!pts || pts.length < 3) return false;
+        // Quick bounding-box early exit
+        if (lx < this.leadingEdge.x - 0.02 || lx > this.trailingEdge.x + 0.02) return false;
+        const n = pts.length - 1; // first and last point are the same
+        let inside = false;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+            const xi = pts[i].x, yi = pts[i].y;
+            const xj = pts[j].x, yj = pts[j].y;
+            if ((yi > ly) !== (yj > ly) &&
+                lx < (xj - xi) * (ly - yi) / (yj - yi) + xi) {
+                inside = !inside;
+            }
+        }
+        return inside;
+    }
+
     // FIX: world → local is rotation by -pitch (inverse transform)
     _globalToLocal(gx, gy) {
         const dx = gx - this.xOffset;
@@ -150,7 +170,9 @@ class Airfoil {
         const zeta = (d1 >= d2) ? zeta1 : zeta2;
 
         const dist = C.abs(C.sub(zeta, this.center));
-        const isInside = dist < this.R * 1.03;
+        // Primary: Joukowski inverse-mapping cylinder test
+        // Secondary: polygon ray-cast on actual surface (catches edge cases near trailing edge)
+        const isInside = dist < this.R * 1.005 || this._isInsidePolygon(x, y);
 
         const zetaMC = C.sub(zeta, this.center);
         const zetaMC2 = C.mul(zetaMC, zetaMC);
@@ -647,11 +669,17 @@ class Renderer {
 
         const epsPhys = pScale / this.scale;
 
-        // Pass 2: Compute curl using central differences from cache
+        // Pass 2: Compute curl + map to colour
         for (let py = 0; py < h; py++) {
             for (let px = 0; px < w; px++) {
                 const idx = py * w + px;
                 const pdIdx = idx * 4;
+
+                // Airfoil interior: solid very-dark background
+                if (inside[idx]) {
+                    pd[pdIdx] = 12; pd[pdIdx+1] = 15; pd[pdIdx+2] = 22; pd[pdIdx+3] = 255;
+                    continue;
+                }
 
                 const pxP = Math.min(w - 1, px + 1);
                 const pxM = Math.max(0, px - 1);
@@ -666,23 +694,31 @@ class Renderer {
 
                 const curl = dvydx - dvxdy;
                 const absCurl = Math.abs(curl);
-                const vT = Math.pow(Math.min(1, absCurl / 6.0), 0.5);
 
-                let r = 0, g = 0, b = 0;
-                if (curl > 0) {
-                    r = Math.round(200 * vT);
-                    g = Math.round(60 * vT * vT);
-                    b = 0;
+                // Perceptually-uniform gamma: √ compression boosts visibility of weak vorticity
+                const t = Math.pow(Math.min(1, absCurl / 5.0), 0.45);
+
+                let r, g, b;
+                if (curl >= 0) {
+                    // Counter-clockwise (lift-generating): black → deep crimson → vivid orange-red
+                    r = Math.round(255 * Math.min(1, t * 1.4));
+                    g = Math.round(120 * Math.max(0, t - 0.55));
+                    b = Math.round(30  * Math.max(0, t - 0.80));
                 } else {
-                    r = 0;
-                    g = Math.round(80 * vT * vT);
-                    b = Math.round(220 * vT);
+                    // Clockwise (pressure-side boundary layer): black → deep blue → electric cyan
+                    r = Math.round(30  * Math.max(0, t - 0.80));
+                    g = Math.round(100 * Math.max(0, t - 0.55));
+                    b = Math.round(255 * Math.min(1, t * 1.4));
                 }
+
+                // Alpha: fully transparent at zero curl (clean black background),
+                // fully opaque at saturation — creates natural bloom without extra passes.
+                const a = Math.round(255 * Math.pow(t, 0.55));
 
                 pd[pdIdx]   = r;
                 pd[pdIdx+1] = g;
                 pd[pdIdx+2] = b;
-                pd[pdIdx+3] = Math.max(30, Math.round(230 * vT));
+                pd[pdIdx+3] = a;
             }
         }
 
@@ -1057,24 +1093,37 @@ class Renderer {
             let x = startPoints[i].x;
             let y = startPoints[i].y;
 
+            // Skip seeds that begin inside the airfoil
+            if (airfoil.getVelocity(x, y, 0, true).inside) continue;
+
             const points = [];
             const cpVals = [];
 
-            for (let j = 0; j < 1200; j++) {
+            for (let j = 0; j < 2400; j++) {
                 const vel = airfoil.getVelocity(x, y, time, true);
                 if (vel.inside) break;
 
                 const pt = this.toCanvas(x, y);
                 points.push({ cx: pt.x, cy: pt.y });
-                // Cp = 1 - V² (normalised, freestream V=1)
                 cpVals.push(Math.max(-4, Math.min(1, 1 - vel.speed * vel.speed)));
 
                 const speed = Math.max(0.001, vel.speed);
                 const nx = vel.vx / speed;
                 const ny = vel.vy / speed;
 
-                const hx = x + nx * step * 0.5;
-                const hy = y + ny * step * 0.5;
+                // Adaptive step: use finer steps when close to the airfoil
+                // to prevent hopping over the boundary
+                const local = airfoil._globalToLocal(x, y);
+                const zLocal = { re: local.x, im: local.y };
+                const zetaApprox = C.abs(C.sub(
+                    C.scale(C.add(zLocal, C.sqrt(C.sub(C.mul(zLocal, zLocal), { re: 4 * airfoil.a * airfoil.a, im: 0 }))), 0.5),
+                    airfoil.center
+                ));
+                const nearSurface = zetaApprox < airfoil.R * 1.25;
+                const adaptStep = nearSurface ? step * 0.35 : step;
+
+                const hx = x + nx * adaptStep * 0.5;
+                const hy = y + ny * adaptStep * 0.5;
                 const hvel = airfoil.getVelocity(hx, hy, time, true);
                 if (hvel.inside) break;
 
@@ -1082,8 +1131,14 @@ class Renderer {
                 const hnx = hvel.vx / hspeed;
                 const hny = hvel.vy / hspeed;
 
-                x += hnx * step;
-                y += hny * step;
+                const nx2 = x + hnx * adaptStep;
+                const ny2 = y + hny * adaptStep;
+
+                // Final inside check before committing the step
+                if (airfoil.getVelocity(nx2, ny2, time, true).inside) break;
+
+                x = nx2;
+                y = ny2;
 
                 if (x > bounds.xMax || x < bounds.xMin || y > bounds.yMax || y < bounds.yMin) {
                     const finalPt = this.toCanvas(x, y);
